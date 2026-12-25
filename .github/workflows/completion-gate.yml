@@ -1,8 +1,9 @@
 # The completion gate (owner 2026-12-25: «منع الترقيع واكتمال الميزة»; guidelines/CHANGE-CONTRACT.md, tasks/2026-12-18-execution-evidence.md).
 # One file for every Wathic project: its parent is in developer, under the stamp of «طريقة العمل مع المالك» (edit it there only).
-# On EVERY pull request, no path filter, so it is never absent. It runs as pull_request_target: this file, the gate script and the
-# rules (.wathic/gate.json) come from the TARGET branch, never from the request, so a request cannot drop a check, weaken the gate
-# or change what is required. The code of the request is checked out into pr/ and only tested; no secret is given to it.
+# On EVERY pull request, no path filter, so it is never absent. It runs as pull_request_target, which GitHub always runs from the
+# repository's DEFAULT branch (since 2025-12-08, whatever the request's base): this file, the gate script and the rules
+# (.wathic/gate.json) are the default branch's, never the request's, so a request cannot drop a check, weaken the gate or change
+# what is required. The code of the request is checked out into pr/ and only tested; no secret is given to it.
 # The job's result is the check «completion-gate» on the request's head: the merge guard (scripts/claude-merge-guard.mjs) and,
 # where GitHub allows it, the branch ruleset require its success for that very head. Cancelled, failed or absent = no merge.
 name: Completion gate
@@ -23,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: The target branch (the trusted gate and its rules)
+      - name: The default branch (the trusted gate and its rules)
         uses: actions/checkout@v4
         with:
           persist-credentials: false
