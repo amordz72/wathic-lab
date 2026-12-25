@@ -296,6 +296,10 @@ function ci (opt) {
   const req = requiredSuites(manifest, changed)
   const prot = protectedChanged(manifest, changed)
   if (prot.length) blocks.push(block('OWNER_ONLY', 'الطلب يغيّر ملفات البوابة أو قائمة الفحوص المطلوبة. هذا قرار المالك وحده: لا يمرّ من هذه البوابة، ويدمجه المالك بنفسه بعد قراءته.', prot))
+  // a test file that arrives (new or renamed) under a path the rules excuse from running or from passing would be excused at once
+  const excused = [...(manifest.allowed_skips || []), ...(manifest.known_failures || [])].map((x) => x.file).filter(Boolean)
+  const intoExcused = changed.filter((c) => ['A', 'R', 'C'].includes(String(c.status)[0]) && matchAny(c.path, excused)).map((c) => c.path)
+  if (intoExcused.length) blocks.push(block('EXCUSED_PATH', 'ملف جديد أو منقول إلى مسار تعفيه القواعد من التشغيل أو من النجاح (allowed_skips / known_failures): لا يُعفى اختبار بنقله. هذا قرار المالك وحده.', intoExcused))
   if (req.unmatched.length) blocks.push(block('NO_COVERAGE_RULE', 'ملفات متغيرة لا تعرف القواعد أي فحص يغطيها: تعذّر تحديد التغطية، فيتوقف الدمج حتى تُضاف قاعدتها (قرار المالك).', req.unmatched))
   blocks.push(...validateDeclaration({ decl, error, docsOnly: req.docsOnly, title: opt.title || '', body }))
   const declared = declaredTests(decl)
