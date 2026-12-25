@@ -3,13 +3,14 @@
 # On EVERY pull request, no path filter, so it is never absent. It runs as pull_request_target, which GitHub always runs from the
 # repository's DEFAULT branch (since 2025-12-08, whatever the request's base): this file, the gate script and the rules
 # (.wathic/gate.json) are the default branch's, never the request's, so a request cannot drop a check, weaken the gate or change
-# what is required. The code of the request is checked out into pr/ and only tested; no secret is given to it.
+# what is required. The code of the request is checked out into pr/ and only tested, in a step that holds no token; the one step that
+# holds a token (the audit) runs BEFORE any of the request's code. Limit: code that forges its own test report on purpose.
 # The job's result is the check «completion-gate» on the request's head: the merge guard (scripts/claude-merge-guard.mjs) and,
 # where GitHub allows it, the branch ruleset require its success for that very head. Cancelled, failed or absent = no merge.
 name: Completion gate
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited] # edited: the description (the card) or the base changed after a pass
 permissions:
   contents: read
   pull-requests: read
@@ -42,23 +43,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}" > "$RUNNER_TEMP/pr.json"
-      - name: The environment of this repository's suites
-        if: hashFiles('.wathic/setup/action.yml') != ''
-        uses: ./.wathic/setup
-      - name: Gate
-        run: node scripts/claude-completion-gate.mjs ci --pr-dir pr --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --pr-json "$RUNNER_TEMP/pr.json" --out "$RUNNER_TEMP/gate-out"
       # GitHub cannot refuse a direct push or a merge without this check on a private repository of a free account, so what
       # got in without the gate is at least said: one issue, which GitHub e-mails to the owner.
       - name: What reached the target branch without the gate
-        if: always()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.repository.default_branch }}
         run: |
-          node scripts/claude-completion-gate.mjs audit --repo "${{ github.repository }}" --branch "${{ github.event.pull_request.base.ref }}" --out "$RUNNER_TEMP/audit.md"
+          node scripts/claude-completion-gate.mjs audit --repo "${{ github.repository }}" --branch "$BASE_REF" --out "$RUNNER_TEMP/audit.md"
           [ -s "$RUNNER_TEMP/audit.md" ] || exit 0
           mark="audit-$(sha256sum "$RUNNER_TEMP/audit.md" | cut -c1-16)"
           printf '\n<!-- %s -->\n' "$mark" >> "$RUNNER_TEMP/audit.md"
           n=$(gh issue list --repo "${{ github.repository }}" --state open --search "دمج بلا بوابة الاكتمال in:title" --json number --jq '.[0].number // empty')
           if [ -z "$n" ]; then gh issue create --repo "${{ github.repository }}" --title "دمج بلا بوابة الاكتمال" --body-file "$RUNNER_TEMP/audit.md"
           elif ! gh issue view "$n" --repo "${{ github.repository }}" --json body,comments --jq '.body, .comments[].body' | grep -q "$mark"; then gh issue comment "$n" --repo "${{ github.repository }}" --body-file "$RUNNER_TEMP/audit.md"; fi
+      - name: The environment of this repository's suites
+        if: hashFiles('.wathic/setup/action.yml') != ''
+        uses: ./.wathic/setup
+      - name: Gate
+        run: node scripts/claude-completion-gate.mjs ci --pr-dir pr --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --pr-json "$RUNNER_TEMP/pr.json" --out "$RUNNER_TEMP/gate-out"

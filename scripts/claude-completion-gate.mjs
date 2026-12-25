@@ -48,7 +48,7 @@ export function parseDeclaration (body) {
   try { return { decl: JSON.parse(m[1]), error: null } } catch (e) { return { decl: null, error: 'بطاقة wathic-change ليست JSON صالحًا: ' + e.message } }
 }
 const FIX_WORDS = /\b(hot)?fix(e[sd])?\b|\bbug\b|إصلاح|اصلاح|أصلح|عطل|ترقيع/i
-const CLOSE_WORDS = /\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#\d+|إصلاح نهائي|اصلاح نهائي|أُغلق العيب|حُلّ نهائيًا/i
+const CLOSE_WORDS = /\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s+(\S*#\d+|GH-\d+|https?:\/\/\S+\/(issues|pull)\/\d+)|إصلاح نهائي|اصلاح نهائي|أُغلق العيب|حُلّ نهائيًا/i
 const real = (v) => typeof v === 'string' && v.trim() && !/^none:/i.test(v.trim())
 const filled = (a) => Array.isArray(a) && a.length > 0 && a.every((v) => typeof v === 'string' && v.trim().length > 0 && (!/^none:/i.test(v.trim()) || v.trim().length > 12))
 
@@ -69,7 +69,7 @@ export function validateDeclaration ({ decl, error, docsOnly, title = '', body =
     out.push(block('MISLABELED', `عنوان الطلب يتحدث عن إصلاح أو عطل ونوعه «${decl.kind}». الإصلاح نوعه fix (بدليل فشل قبله ونجاح بعده) أو containment (احتواء مؤقت).`))
   }
   if (decl.kind === 'chore') return out // no behaviour change claimed: every required suite still has to pass
-  const crit = Array.isArray(decl.criteria) ? decl.criteria : []
+  const crit = (Array.isArray(decl.criteria) ? decl.criteria : []).filter((c) => c && typeof c === 'object')
   if (!crit.length) out.push(block('NO_CRITERIA', 'لا شروط اكتمال (criteria) في البطاقة: النتيجة المطلوبة لم تُحوَّل إلى شروط قابلة للاختبار.'))
   for (const c of crit) {
     const id = c?.id || '?'
@@ -85,7 +85,7 @@ export function validateDeclaration ({ decl, error, docsOnly, title = '', body =
   }
   if (decl.kind === 'fix') {
     const proof = decl.fix?.proof_tests
-    if (!Array.isArray(proof) || !proof.length) out.push(block('NO_RED_PROOF', 'إصلاح بلا اختبار إثبات (fix.proof_tests): يجب أن يفشل الاختبار نفسه بسبب العيب قبل الإصلاح وينجح بعده.'))
+    if (!Array.isArray(proof) || !proof.length || proof.some((t) => typeof t !== 'string' || !/^[^:]+::.+/.test(t))) out.push(block('NO_RED_PROOF', 'إصلاح بلا اختبار إثبات (fix.proof_tests): يجب أن يفشل الاختبار نفسه بسبب العيب قبل الإصلاح وينجح بعده.'))
   }
   if (decl.kind === 'containment') {
     const k = decl.containment || {}
@@ -94,7 +94,7 @@ export function validateDeclaration ({ decl, error, docsOnly, title = '', body =
   }
   return out
 }
-export const declaredTests = (decl) => [...new Set([...(decl?.criteria || []).flatMap((c) => (c.tests || []).map((t) => t.id)), ...(decl?.fix?.proof_tests || [])].filter(Boolean))]
+export const declaredTests = (decl) => [...new Set([...(Array.isArray(decl?.criteria) ? decl.criteria : []).flatMap((c) => (Array.isArray(c?.tests) ? c.tests : []).map((t) => t?.id)), ...(Array.isArray(decl?.fix?.proof_tests) ? decl.fix.proof_tests : [])].filter((x) => typeof x === 'string' && x))]
 
 // ---------- what the changed files require ----------
 // changed: [{ status: 'A'|'M'|'D'|'R', path, from? }]
@@ -119,8 +119,23 @@ export const protectedChanged = (manifest, changed) => changed.filter((c) => [c.
 // ---------- tests named in the files (no execution): a test present on the base may not disappear ----------
 export function staticTests (src, file) {
   const names = []
+  src = String(src).replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '').replace(/^[ \t]*\/\/.*$/gm, '') // a test commented out is not a test
   if (/\.kt$/.test(file)) for (const m of src.matchAll(/@Test\b[\s\S]{0,200}?\bfun\s+(`[^`]+`|\w+)/g)) names.push(m[1].replace(/`/g, ''))
   else for (const m of src.matchAll(/(?:^|[^\w.])(?:test|it)(?:\.(?:only|skip|todo))?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)) names.push(m[2])
+  return names
+}
+// the names that must show in the results. Stricter than staticTests so that it never blocks by mistake: the call opens its line (a test
+// written inside a string or an expression is not one), the name is one whole literal followed by a comma (a name joined with + or built
+// with ${…} is known only at run time), and escapes are read as the runner reads them.
+export function runnableTests (src, file) {
+  if (/\.kt$/.test(file)) return staticTests(src, file)
+  const names = []
+  src = String(src).replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '').replace(/^[ \t]*\/\/.*$/gm, '')
+  for (const m of src.matchAll(/^[ \t]*(?:await\s+)?(?:test|it)(?:\.only)?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*,/gm)) {
+    if (m[1] === '`' && m[2].includes('${')) continue
+    if (/\\(?![\\'"`])/.test(m[2])) continue // \n, \u…: not compared
+    names.push(m[2].replace(/\\([\\'"`])/g, '$1'))
+  }
   return names
 }
 // base, head: Map(file -> [names]); renames: Map(oldFile -> newFile); waived: ['file::name']
@@ -149,7 +164,8 @@ export function parseJunit (xml) {
   return out
 }
 const stem = (f) => String(f).split('/').pop().replace(/\.[^.]+$/, '')
-const sameFile = (resultFile, wanted) => resultFile === wanted || String(resultFile).split('.').pop() === stem(wanted)
+// a JUnit class name (a.b.FooTest) is the file …/a/b/FooTest.kt: the package must match too, not the bare class name
+const sameFile = (resultFile, wanted) => resultFile === wanted || (!String(resultFile).includes('/') && String(wanted).replace(/\.[^.]+$/, '').endsWith('/' + String(resultFile).replace(/\./g, '/')))
 // an id «file::name» matches a result when the file matches and the name is the result's full name or its last part
 export function findResults (results, id) {
   const i = id.indexOf('::'); const file = id.slice(0, i); const name = id.slice(i + 2)
@@ -159,9 +175,9 @@ export function findResults (results, id) {
 // ---------- the verdict of one suite, from what really ran ----------
 // allowedSkips and knownFailures come from the BASE rules only (the owner's list of what is not held yet, each with its reason):
 // they are counted and shown on every run, never silent, and a test named in the request's card is held even when listed.
-export function evaluateSuite ({ name, results, testFiles, allowedSkips = [], knownFailures = [], exitCode = 0, declared = [] }) {
+export function evaluateSuite ({ name, results, testFiles, allowedSkips = [], knownFailures = [], exitCode = 0, declared = [], staticNames = new Map() }) {
   const out = []
-  const tests = results.filter((r) => !r.suite || r.status === 'fail')
+  const tests = results.filter((r) => !r.suite || r.status !== 'pass') // a describe block that failed or was skipped counts: its inner tests never ran
   const listed = (list, r) => list.some((a) => matchAny(r.file, [a.file]) && (!a.name || a.name === r.name))
   const failedAll = tests.filter((r) => r.status === 'fail')
   const failed = failedAll.filter((r) => !listed(knownFailures, r))
@@ -177,6 +193,20 @@ export function evaluateSuite ({ name, results, testFiles, allowedSkips = [], kn
   if (skipped.length) out.push(block('TEST_SKIPPED', `المجموعة «${name}»: ${skipped.length} اختبار مطلوب تُخطّي ولم يُنفَّذ. التخطّي داخل مجموعة ناجحة ليس نجاحًا.`, skipped.map(say)))
   if (missingFiles.length) out.push(block('TEST_MISSING', `المجموعة «${name}»: ${missingFiles.length} ملف اختبار موجود في النسخة ولم يظهر في النتائج.`, missingFiles))
   if (exitCode !== 0 && !failedAll.length) out.push(block('SUITE_CRASHED', `المجموعة «${name}»: انتهى التشغيل برمز ${exitCode} بلا اختبار فاشل مسجّل (تعطّل أو إلغاء).`))
+  // every test written in the head's files must be among the results and have passed: this is what sees a describe.skip, a file that
+  // exits before its tests, and a suite cut short. Names built at run time (a ${…} in the name) cannot be compared and are left out.
+  const notRun = []
+  for (const [file, names] of staticNames) {
+    if (allowedSkips.some((a) => matchAny(file, [a.file]) && !a.name)) continue
+    for (const n of new Set(names)) {
+      if (n.includes('${')) continue
+      const hit = findResults(tests, `${file}::${n}`)
+      if (hit.some((r) => r.status === 'pass') || hit.some((r) => r.status === 'fail') || hit.some((r) => (r.status === 'skip' || r.status === 'todo'))) continue
+      if (listed(knownFailures, { file, name: n })) continue
+      notRun.push(`${file}::${n}`)
+    }
+  }
+  if (notRun.length) out.push(block('TEST_NOT_RUN', `المجموعة «${name}»: ${notRun.length} اختبار مكتوب في الملفات ولا نتيجة له (مجموعة متخطّاة، أو ملف خرج قبل اختباراته، أو تشغيل ناقص).`, notRun))
   for (const id of declared) {
     const hit = findResults(tests, id)
     if (!hit.length) out.push(block('DECLARED_TEST_MISSING', `اختبار مذكور في البطاقة لم يُنفَّذ: ${id}`))
@@ -228,6 +258,7 @@ function runSuite (name, suite, root, files, outDir, tag, reporter, env) {
   const pre = suite.cwd ? suite.cwd.replace(/\/+$/, '') + '/' : ''
   const dir = pre ? join(root, pre) : root
   if (suite.report === 'junit' && suite.report_clean) rmSync(join(dir, suite.report_clean), { recursive: true, force: true }) // an earlier run's reports are never read as this run's
+  rmSync(out, { force: true })
   const cmd = suite.run.replaceAll('{reporter}', q(reporter)).replaceAll('{out}', q(out)).replaceAll('{files}', files.map((f) => q(f.startsWith(pre) ? f.slice(pre.length) : f)).join(' '))
   const r = sh(cmd, dir, env)
   return { exitCode: r.status ?? 1, results: readReports(suite, dir, out).map((x) => ((suite.report || 'jsonl') === 'jsonl' ? { ...x, file: pre + x.file } : x)) }
@@ -292,7 +323,8 @@ function ci (opt) {
     if (suite.setup && sh(suite.setup, at, env).status !== 0) { blocks.push(block('COMMAND_FAILED', `المجموعة «${name}»: فشل تجهيزها (${suite.setup}).`)); continue }
     for (const c of suite.commands || []) if (sh(c.run, at, env).status !== 0) blocks.push(block('COMMAND_FAILED', `المجموعة «${name}»: فشل الفحص «${c.name}».`))
     const r = runSuite(name, suite, pr, files, outDir, 'head', reporter, env)
-    const ev = evaluateSuite({ name, results: r.results, testFiles: files, allowedSkips: manifest.allowed_skips || [], knownFailures: manifest.known_failures || [], exitCode: r.exitCode, declared: declared.filter((id) => suiteOf(id) === name) })
+    const staticNames = new Map(files.map((f) => [f, runnableTests(tryGit(pr, ['show', `${opt.head}:${f}`]) || '', f)]))
+    const ev = evaluateSuite({ name, results: r.results, testFiles: files, staticNames, allowedSkips: manifest.allowed_skips || [], knownFailures: manifest.known_failures || [], exitCode: r.exitCode, declared: declared.filter((id) => suiteOf(id) === name) })
     blocks.push(...ev.blocks); suitesOut.push({ name, counts: ev.counts })
   }
   // a fix: the same proof tests must fail on the base code (the head's test files laid over the base)
@@ -324,14 +356,15 @@ function ci (opt) {
 function audit (opt) {
   const api = (path) => JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
   const repo = opt.repo; const branch = opt.branch
-  let manifest = {}; try { manifest = JSON.parse(readFileSync('.wathic/gate.json', 'utf8')) } catch { /* no rules yet: nothing to audit against */ }
+  let manifest = {}; try { manifest = JSON.parse(readFileSync('.wathic/gate.json', 'utf8')) } catch { /* visible-ok: no rules file yet means nothing to audit against; the gate itself refuses with NO_MANIFEST */ }
   const first = api(`repos/${repo}/commits?sha=${encodeURIComponent(branch)}&path=.wathic/gate.json&per_page=100`).pop()
   if (!first) { console.log('audit: the gate is not on the branch yet'); return }
   const commits = api(`repos/${repo}/commits?sha=${encodeURIComponent(branch)}&since=${first.commit.committer.date}&per_page=30`).filter((c) => c.sha !== first.sha)
   const bad = []
   for (const c of commits) {
-    const allow = (manifest.direct_push_allow || []).some((a) => a.author === c.commit.author.name)
-    if (allow) continue
+    // a direct push is excused only when the rules name its author AND every file it touches is under the paths they name
+    const rule = (manifest.direct_push_allow || []).find((a) => a.author === c.commit.author.name && Array.isArray(a.paths) && a.paths.length)
+    if (rule && (api(`repos/${repo}/commits/${c.sha}`).files || []).every((f) => matchAny(f.filename, rule.paths))) continue
     const prs = api(`repos/${repo}/commits/${c.sha}/pulls`).filter((p) => p.merged_at && p.base.ref === branch)
     if (!prs.length) { bad.push(`${c.sha.slice(0, 7)} دُفع مباشرة بلا طلب: ${c.commit.message.split('\n')[0]}`); continue }
     const runs = api(`repos/${repo}/commits/${prs[0].head.sha}/check-runs?check_name=${CHECK_NAME}`).check_runs.sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)))

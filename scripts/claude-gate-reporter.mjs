@@ -25,6 +25,7 @@ export default async function * gateReporter (source) {
     if (d.skip !== undefined && d.skip !== false) status = 'skip'
     else if (d.todo !== undefined && d.todo !== false) status = 'todo'
     if (suite && status === 'pass') continue // a describe block that passed is not a test
+    if (!suite && status === 'pass' && d.nesting === 0 && (d.name === file || String(d.name).endsWith('/' + file) || file.endsWith('/' + d.name))) continue // the line node writes for a FILE that defined no test (it exited early): not a test, so not a pass
     yield JSON.stringify({ file, name, status, suite, why: status === 'fail' ? String(d.details?.error?.failureType || '') : (typeof d.skip === 'string' ? d.skip : '') }) + '\n'
   }
 }
