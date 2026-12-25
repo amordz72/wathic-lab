@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "about": "Rules of the completion gate for wathic-lab (public prototype pages). Read from the TARGET branch only; a request that changes this file is the owner's to merge. The pages have NO rule on purpose: this repository has no test at all, so a request that changes a page stops at the gate (no coverage can be determined) and is the owner's to merge until a suite exists.",
+  "docs": ["**/*.md"],
+  "protected": [".wathic/**", ".github/workflows/**", "scripts/claude-completion-gate.mjs", "scripts/claude-gate-reporter.mjs"],
+  "always": [],
+  "suites": {},
+  "impact": [],
+  "allowed_skips": [],
+  "known_failures": [],
+  "waivers": { "removed_tests": [] },
+  "direct_push_allow": []
+}
